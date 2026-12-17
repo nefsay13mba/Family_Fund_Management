@@ -124,8 +124,13 @@ function runNotifications(db) {
   let created = 0;
   for (const m of db.prepare('SELECT * FROM members WHERE active = 1 AND pays_dues = 1').all()) {
     const ledger = memberLedger(db, m, t);
+    const curIdx = monthIndex(t);
+    const day = Number(t.slice(8, 10));
     for (const ev of ledger.events) {
       if (ev.month < from) continue;
+      // Notices for last month wait until the notice day; anyone fully paid up by then gets none.
+      if (ev.month === curIdx - 1 && day < settings.noticeDay) continue;
+      if (ledger.overdueTotalCents === 0) continue;
       const { subject, body } = emailFor(m, ev, settings);
       const key = `${m.id}:${ev.type}:${monthKey(ev.month)}`;
       const r = ins.run(m.id, m.email, subject, body, ev.type, key, require('./mail').configured() ? 'queued' : 'preview');

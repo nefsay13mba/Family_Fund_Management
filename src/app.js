@@ -530,7 +530,7 @@ function createApp(db) {
     res.page('Emails', html`
       <h1>Email notices</h1>
       ${mail.configured() ? html`<p class="note good">Email sending is on (Brevo). New notices are sent from ${mail.fromAddress()}.</p>` : html`<p class="note warn">Preview mode: notices are written here but not sent, because no email service is connected yet. See the README to connect Brevo.</p>`}
-      <p class="hint">On day ${req.settings.reminderDay || '(off)'} of each month the app sends a friendly reminder to members who have not paid that month yet. At the end of each month it writes a notice to every member who is behind: a "missed month" notice, or a milestone notice at 3, 6, 9 and 12 months late with everything owed and the penalty. It checks every few hours; you can also run it now. Notices start from ${req.settings.notifyFromMonth ? monthLabel(monthIndex(req.settings.notifyFromMonth)) : 'this month'} on.</p>
+      <p class="hint">On day ${req.settings.reminderDay || '(off)'} of each month the app sends a friendly reminder to members who have not paid that month yet. On day ${req.settings.noticeDay} of the next month it writes a notice to every member who is still behind: a "missed month" notice, or a milestone notice at 3, 6, 9 and 12 months late with everything owed and the penalty. It checks every few hours; you can also run it now. Notices start from ${req.settings.notifyFromMonth ? monthLabel(monthIndex(req.settings.notifyFromMonth)) : 'this month'} on.</p>
       <form method="post" action="/manage/emails/run">${csrf(req)}<button>Check for new notices now</button></form>
       ${emails.length ? html`<table><thead><tr><th>Member</th><th>Notice</th><th>Created</th></tr></thead><tbody>
         ${emails.map((e) => html`<tr><td>${e.name}</td><td><a href="/notices/${e.id}">${e.subject}</a> <span class="badge ${e.status === 'sent' ? 'good' : e.status === 'failed' ? 'bad' : 'warn'}">${e.status}</span></td><td>${e.created_at.slice(0, 10)}</td></tr>`)}
@@ -563,6 +563,8 @@ function createApp(db) {
         <label>Approvals needed for a payout <input type="number" min="1" name="approvals" value="${s.approvalsNeeded}"></label>
         <label>Most fund managers allowed at once <input type="number" min="1" max="10" name="max_managers" value="${s.maxManagers}"></label>
         <label>Friendly reminder day (1 to 28, or 0 for no reminder) <input type="number" min="0" max="28" name="reminder_day" value="${s.reminderDay}"></label>
+        <label>Late notice day (1 to 28): day of the next month when missed-payment and 3/6/9/12 month notices go out <input type="number" min="1" max="28" name="notice_day" value="${s.noticeDay}"></label>
+        <p class="hint">Example: 5 means a member who missed November gets the notice on December 5, unless they have paid everything by then. Penalties are still counted from the end of the month.</p>
         <fieldset><legend>Life events and payouts</legend>
           ${events.map((e) => html`<div class="event-row ${e.active ? '' : 'muted'}">
             <label>Name <input name="event_name_${e.id}" value="${e.name}" required></label>
@@ -605,6 +607,7 @@ function createApp(db) {
     setSetting(db, 'opening_balance_cents', dollarsToCents(b.opening || 0) || 0);
     setSetting(db, 'approvals_needed', Math.max(1, Number(b.approvals) || 2));
     setSetting(db, 'max_managers', Math.min(10, Math.max(1, Math.floor(Number(b.max_managers) || 1))));
+    setSetting(db, 'notice_day', Math.min(28, Math.max(1, Math.floor(Number(b.notice_day) || 1))));
     setSetting(db, 'reminder_day', Math.min(28, Math.max(0, Math.floor(Number(b.reminder_day) || 0))));
     if (b.fund_start_month === '' || validMonth(b.fund_start_month)) setSetting(db, 'fund_start_month', b.fund_start_month || '');
     for (const e of db.prepare('SELECT id, name FROM event_types').all()) {

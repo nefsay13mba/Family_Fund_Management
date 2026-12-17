@@ -17,6 +17,8 @@ const DEFAULT_SETTINGS = {
   approvals_needed: '2',
   // Day of the month to send a friendly reminder to anyone who has not paid yet (0 = off).
   reminder_day: '25',
+  // Day of the next month when missed-payment and 3/6/9/12 month notices go out (1 = right after the month ends).
+  notice_day: '1',
   max_managers: '1',
   // Earliest month anyone owes a contribution. Member start months before this are moved up to it.
   fund_start_month: '',
@@ -131,6 +133,7 @@ function getSettings(db) {
     openingBalanceCents: Number(s.opening_balance_cents),
     approvalsNeeded: Number(s.approvals_needed),
     reminderDay: Number(s.reminder_day),
+    noticeDay: Math.min(28, Math.max(1, Number(s.notice_day) || 1)),
     maxManagers: Number(s.max_managers) || 1,
     fundStartMonth: s.fund_start_month || '',
     notifyFromMonth: s.notify_from_month,
