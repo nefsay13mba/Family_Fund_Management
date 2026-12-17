@@ -74,12 +74,10 @@ function createApp(db) {
   const needAdmin = (req, res, next) => (req.user?.is_admin ? next() : res.status(403).send('Only the system administrator can do this.'));
   const needStaff = (req, res, next) => (req.user?.is_admin || req.user?.role === 'manager' ? next() : res.status(403).send('Only the fund manager or system administrator can see this.'));
   const csrf = (req) => csrfField(req.session.csrf);
-  // Active fund managers other than `exceptId`, and whether one more fits under the limit.
-  const managerSlots = (exceptId = 0) => {
-    const n = db.prepare("SELECT COUNT(*) AS n FROM members WHERE role = 'manager' AND active = 1 AND id != ?").get(exceptId).n;
-    return { count: n, max: getSettings(db).maxManagers, free: n < getSettings(db).maxManagers };
+  const setManager = (id) => {
+    db.prepare("UPDATE members SET role = 'member' WHERE role = 'manager' AND id != ?").run(id);
+    db.prepare("UPDATE members SET role = 'manager' WHERE id = ?").run(id);
   };
-  const limitMsg = (slots) => `The fund already has ${slots.count} active fund manager${slots.count === 1 ? '' : 's'}, the most allowed (${slots.max}). Remove or deactivate one first, or raise the limit in Settings.`;
   const memberCount = () => db.prepare('SELECT COUNT(*) AS n FROM members').get().n;
 
   // ---------- first-run setup ----------
@@ -233,7 +231,6 @@ function createApp(db) {
         <div class="balance-foot">Paid in ${money(fund.paidInCents)} · Paid out ${money(fund.paidOutCents)}${fund.openingCents ? ` · Opening ${money(fund.openingCents)}` : ''}</div></div>
       <div class="row"><h1>Members (${activeDues})</h1>
         <div>${isMgr ? html`<a class="button" href="/manage/payments/new">Record payment</a>` : ''} ${isAdmin ? html`<a class="button secondary" href="/manage/members/new">Add member</a>` : ''}</div></div>
-      ${members.filter((m) => m.role === 'manager' && m.active).length > req.settings.maxManagers ? html`<p class="note warn">There are more active fund managers than the limit of ${req.settings.maxManagers}. ${isAdmin ? 'Untick Fund manager on one of them, or raise the limit in Settings.' : ''}</p>` : ''}
       ${!members.some((m) => m.role === 'manager' && m.active) ? html`<p class="note warn">No fund manager is chosen yet. ${isAdmin ? 'Open a member and set them as the fund manager.' : ''}</p>` : ''}
       <p class="hint">${behind} member${behind === 1 ? ' is' : 's are'} behind, owing ${money(totalOwed)} in late contributions and penalties.</p>
       <table class="members"><thead><tr><th>Name</th><th>Status</th><th class="num">Late + penalty</th><th></th></tr></thead><tbody>${rows}</tbody></table>`);
@@ -246,7 +243,7 @@ function createApp(db) {
       <label>First month they owe a contribution <input type="month" name="start_month" value="${m.start_month}" required></label>
       ${req.settings.fundStartMonth && m.start_month && req.settings.fundStartMonth > m.start_month ? html`<p class="hint">The fund's contributions start in ${monthLabel(monthIndex(req.settings.fundStartMonth))}, so they owe from then.</p>` : ''}
       <label class="check"><input type="checkbox" name="is_voter" value="1" ${m.is_voter ? 'checked' : ''}> Voting member (can approve payouts)</label>
-      <label class="check"><input type="checkbox" name="is_manager" value="1" ${m.role === 'manager' ? 'checked' : ''}> Fund manager (records payments; up to ${req.settings.maxManagers} at a time)</label>
+      <label class="check"><input type="checkbox" name="is_manager" value="1" ${m.role === 'manager' ? 'checked' : ''}> Fund manager (records payments; only one at a time)</label>
       <label class="check"><input type="checkbox" name="pays_dues" value="1" ${m.pays_dues !== 0 ? 'checked' : ''}> Pays monthly contributions</label>
       <label class="check"><input type="checkbox" name="is_admin" value="1" ${m.is_admin ? 'checked' : ''}> System administrator</label>
       ${m.id ? html`<label class="check"><input type="checkbox" name="active" value="1" ${m.active ? 'checked' : ''}> Active (can sign in, owes contributions)</label>` : ''}
@@ -264,13 +261,8 @@ function createApp(db) {
     try {
       const r = db.prepare('INSERT INTO members (name, email, password_hash, is_voter, pays_dues, is_admin, start_month) VALUES (?, ?, ?, ?, ?, ?, ?)')
         .run(name.trim(), email.trim(), svc.hashPassword(pw), req.body.is_voter ? 1 : 0, req.body.pays_dues ? 1 : 0, req.body.is_admin ? 1 : 0, start_month);
-      let extra = '';
-      if (req.body.is_manager) {
-        const slots = managerSlots();
-        if (slots.free) db.prepare("UPDATE members SET role = 'manager' WHERE id = ?").run(r.lastInsertRowid);
-        else extra = ` They were added as a regular member: ${limitMsg(slots)}`;
-      }
-      req.session.flash = { type: extra ? 'error' : 'ok', text: `${name} added. Temporary password: ${pw} (share it with them; they will choose their own when they first sign in).${extra}` };
+      if (req.body.is_manager) setManager(Number(r.lastInsertRowid));
+      req.session.flash = { type: 'ok', text: `${name} added. Temporary password: ${pw} (share it with them; they will choose their own when they first sign in).` };
       res.redirect(`/manage/members/${r.lastInsertRowid}`);
     } catch (e) {
       res.flash('error', /UNIQUE/.test(e.message) ? 'Someone already uses that email.' : e.message);
@@ -285,15 +277,15 @@ function createApp(db) {
     const ledger = svc.memberLedger(db, m);
     const paidTotal = db.prepare('SELECT COALESCE(SUM(amount_cents),0) AS n FROM payments WHERE member_id = ?').get(m.id).n;
     const deleteWarning = `Permanently delete ${m.name}? This also deletes their payments (${money(paidTotal)}), payout requests, votes and notices. It cannot be undone.`;
-    const payments = db.prepare('SELECT p.*, r.name AS recorder, e.name AS editor FROM payments p LEFT JOIN members r ON r.id = p.recorded_by LEFT JOIN members e ON e.id = p.edited_by WHERE member_id = ? ORDER BY paid_on DESC, p.id DESC').all(m.id);
+    const payments = db.prepare('SELECT p.*, r.name AS recorder FROM payments p LEFT JOIN members r ON r.id = p.recorded_by WHERE member_id = ? ORDER BY paid_on DESC, p.id DESC').all(m.id);
     res.page(m.name, html`<p><a href="/manage">← Members</a></p>
       <div class="row"><h1>${m.name}</h1>${isMgr && m.pays_dues ? html`<a class="button" href="/manage/payments/new?member=${m.id}">Record payment</a>` : ''}</div>
       ${m.pays_dues ? ledgerSummary(ledger, req.settings) : html`<p class="hint">This account does not pay contributions.</p>`}
       ${monthGrid(ledger)}
       <h3>Payments</h3>
       ${payments.length ? html`<table><thead><tr><th>Date</th><th class="num">Amount</th><th>Note</th><th></th></tr></thead><tbody>
-        ${payments.map((p) => html`<tr><td>${fmtDate(p.paid_on)}</td><td class="num">${money(p.amount_cents)}</td><td>${p.note}<div class="hint">by ${p.recorder || '?'}${p.editor ? ` · edited by ${p.editor} ${fmtDate(p.edited_at.slice(0, 10))}` : ''}</div></td>
-        <td class="num">${isMgr || isAdmin ? html`<a class="button small secondary" href="/manage/payments/${p.id}/edit">Edit</a>` : ''}</td></tr>`)}
+        ${payments.map((p) => html`<tr><td>${fmtDate(p.paid_on)}</td><td class="num">${money(p.amount_cents)}</td><td>${p.note}<div class="hint">by ${p.recorder || '?'}</div></td>
+        <td>${isMgr ? html`<form method="post" action="/manage/payments/${p.id}/delete" onsubmit="return confirm('Delete this payment?')">${csrf(req)}<button class="link danger">Delete</button></form>` : ''}</td></tr>`)}
       </tbody></table>` : html`<p class="hint">No payments yet.</p>`}
       ${isAdmin ? html`<h3>Details and roles</h3>
       ${memberForm(req, m, `/manage/members/${m.id}`, 'Save changes')}
@@ -321,19 +313,9 @@ function createApp(db) {
     try {
       db.prepare('UPDATE members SET name = ?, email = ?, start_month = ?, is_voter = ?, pays_dues = ?, is_admin = ?, active = ? WHERE id = ?')
         .run(name.trim(), email.trim(), start_month, req.body.is_voter ? 1 : 0, req.body.pays_dues ? 1 : 0, isAdmin, active, m.id);
-      let note = '';
-      if (req.body.is_manager && m.role !== 'manager') {
-        const slots = managerSlots(m.id);
-        if (!active || slots.free) db.prepare("UPDATE members SET role = 'manager' WHERE id = ?").run(m.id);
-        else note = ` They were not made a fund manager. ${limitMsg(slots)}`;
-      } else if (!req.body.is_manager && m.role === 'manager') {
-        db.prepare("UPDATE members SET role = 'member' WHERE id = ?").run(m.id);
-        note = ' They are now a regular member.';
-      } else if (m.role === 'manager' && active && !m.active && !managerSlots(m.id).free) {
-        db.prepare("UPDATE members SET role = 'member' WHERE id = ?").run(m.id);
-        note = ` They were reactivated as a regular member. ${limitMsg(managerSlots(m.id))}`;
-      }
-      res.flash(note.includes('not made') || note.includes('reactivated') ? 'error' : 'ok', `Saved.${note}`);
+      if (req.body.is_manager && active) setManager(m.id);
+      else if (m.role === 'manager') db.prepare("UPDATE members SET role = 'member' WHERE id = ?").run(m.id);
+      res.flash('ok', 'Saved.');
     } catch (e) { res.flash('error', /UNIQUE/.test(e.message) ? 'Someone already uses that email.' : e.message); }
     res.redirect(`/manage/members/${m.id}`);
   });
@@ -341,17 +323,12 @@ function createApp(db) {
     const m = db.prepare('SELECT * FROM members WHERE id = ?').get(req.params.id);
     if (!m || m.id === req.user.id) return res.status(404).send('Not found');
     const active = req.body.active === '1' ? 1 : 0;
-    let note = '';
-    if (active && m.role === 'manager' && !managerSlots(m.id).free) {
-      db.prepare("UPDATE members SET role = 'member' WHERE id = ?").run(m.id);
-      note = ` They were reactivated as a regular member. ${limitMsg(managerSlots(m.id))}`;
-    }
     db.prepare('UPDATE members SET active = ? WHERE id = ?').run(active, m.id);
     if (!active) {
+      if (m.role === 'manager') db.prepare("UPDATE members SET role = 'member' WHERE id = ?").run(m.id);
       db.prepare('DELETE FROM sessions WHERE data LIKE ?').run(`%"userId":${m.id}%`);
-      if (m.role === 'manager') note = ' They keep the fund manager role but cannot sign in until reactivated.';
     }
-    res.flash(note.includes('reactivated as') ? 'error' : 'ok', `${m.name} is now ${active ? 'active' : 'deactivated'}.${note}`);
+    res.flash('ok', `${m.name} is now ${active ? 'active' : 'deactivated'}.${!active && m.role === 'manager' ? ' They were the fund manager, so choose a new one.' : ''}`);
     res.redirect(`/manage/members/${m.id}`);
   });
   app.post('/manage/members/:id/delete', needLogin, needAdmin, (req, res) => {
@@ -409,39 +386,11 @@ function createApp(db) {
     res.flash('ok', `Saved ${money(cents)} from ${m.name}.`);
     res.redirect(`/manage/members/${m.id}`);
   });
-  app.get('/manage/payments/:id/edit', needLogin, needStaff, (req, res) => {
-    const p = db.prepare('SELECT p.*, m.name FROM payments p JOIN members m ON m.id = p.member_id WHERE p.id = ?').get(req.params.id);
-    if (!p) return res.status(404).send('Not found');
-    res.page('Edit payment', html`<p><a href="/manage/members/${p.member_id}">← ${p.name}</a></p><h1>Edit payment</h1>
-      <form method="post" action="/manage/payments/${p.id}/edit" class="stack">${csrf(req)}
-        <label>Member <input value="${p.name}" disabled></label>
-        <label>Amount in dollars <input name="amount" inputmode="decimal" value="${(p.amount_cents / 100).toFixed(2)}" required></label>
-        <label>Date received <input type="date" name="paid_on" value="${p.paid_on}" max="${svc.today()}" required></label>
-        <label>Note (optional) <input name="note" value="${p.note}"></label>
-        <button>Save changes</button>
-      </form>
-      <h3>Delete</h3>
-      <div class="card"><p class="hint">Deleting removes this payment from ${p.name}'s record and from the fund balance. Their status and any penalties are worked out again.</p>
-        <form method="post" action="/manage/payments/${p.id}/delete" onsubmit="return confirm('Delete this ${money(p.amount_cents)} payment from ${fmtDate(p.paid_on)}?')">${csrf(req)}<button class="secondary danger">Delete this payment</button></form></div>`);
-  });
-  app.post('/manage/payments/:id/edit', needLogin, needStaff, (req, res) => {
-    const p = db.prepare('SELECT * FROM payments WHERE id = ?').get(req.params.id);
-    if (!p) return res.status(404).send('Not found');
-    const cents = dollarsToCents(req.body.amount);
-    if (!(cents > 0) || !validDate(req.body.paid_on) || req.body.paid_on > svc.today()) {
-      res.flash('error', 'Use a positive amount and a date that is not in the future.');
-      return res.redirect(`/manage/payments/${p.id}/edit`);
-    }
-    db.prepare("UPDATE payments SET amount_cents = ?, paid_on = ?, note = ?, edited_by = ?, edited_at = datetime('now') WHERE id = ?")
-      .run(cents, req.body.paid_on, String(req.body.note || '').slice(0, 200), req.user.id, p.id);
-    res.flash('ok', `Payment updated to ${money(cents)} on ${fmtDate(req.body.paid_on)}.`);
-    res.redirect(`/manage/members/${p.member_id}`);
-  });
-  app.post('/manage/payments/:id/delete', needLogin, needStaff, (req, res) => {
+  app.post('/manage/payments/:id/delete', needLogin, needManager, (req, res) => {
     const p = db.prepare('SELECT * FROM payments WHERE id = ?').get(req.params.id);
     if (!p) return res.status(404).send('Not found');
     db.prepare('DELETE FROM payments WHERE id = ?').run(p.id);
-    res.flash('ok', `Deleted the ${money(p.amount_cents)} payment from ${fmtDate(p.paid_on)}.`);
+    res.flash('ok', `Deleted the ${money(p.amount_cents)} payment from ${p.paid_on}.`);
     res.redirect(`/manage/members/${p.member_id}`);
   });
 
@@ -547,7 +496,6 @@ function createApp(db) {
   app.get('/manage/settings', needLogin, needAdmin, (req, res) => {
     const s = req.settings;
     const events = db.prepare('SELECT * FROM event_types ORDER BY id').all();
-    const managers = db.prepare("SELECT id, name, active FROM members WHERE role = 'manager' ORDER BY active DESC, name").all();
     const tierByMonths = Object.fromEntries(s.tiers.map((t) => [t.months, t.cents]));
     res.page('Settings', html`<h1>Settings</h1>
       <form method="post" action="/manage/settings" class="stack">${csrf(req)}
@@ -561,7 +509,6 @@ function createApp(db) {
         </fieldset>
         <label>Opening fund balance ($), money held before this app <input name="opening" inputmode="decimal" value="${(s.openingBalanceCents / 100).toFixed(2)}"></label>
         <label>Approvals needed for a payout <input type="number" min="1" name="approvals" value="${s.approvalsNeeded}"></label>
-        <label>Most fund managers allowed at once <input type="number" min="1" max="10" name="max_managers" value="${s.maxManagers}"></label>
         <label>Friendly reminder day (1 to 28, or 0 for no reminder) <input type="number" min="0" max="28" name="reminder_day" value="${s.reminderDay}"></label>
         <fieldset><legend>Life events and payouts</legend>
           ${events.map((e) => html`<div class="event-row ${e.active ? '' : 'muted'}">
@@ -573,9 +520,6 @@ function createApp(db) {
         </fieldset>
         <button>Save settings</button>
       </form>
-      <h3>Fund managers (${managers.filter((m) => m.active).length} active of ${s.maxManagers} allowed)</h3>
-      <div class="panel">${managers.length ? managers.map((m) => html`<div class="event-del"><a href="/manage/members/${m.id}">${m.name}</a><span class="badge ${m.active ? 'good' : 'warn'}">${m.active ? 'Active' : 'Inactive'}</span></div>`) : html`<div class="event-del"><span class="hint">No fund manager yet.</span></div>`}</div>
-      <p class="hint">To add a manager, open a member and tick Fund manager. Untick it to make them a regular member again. Deactivate or delete a manager from their member page.</p>
       <h3>Delete a life event</h3>
       <div class="panel">${events.map((e) => {
         const used = db.prepare('SELECT COUNT(*) AS n FROM payout_requests WHERE event_type_id = ?').get(e.id).n;
@@ -604,7 +548,6 @@ function createApp(db) {
     setSetting(db, 'penalty_tiers', JSON.stringify(tiers));
     setSetting(db, 'opening_balance_cents', dollarsToCents(b.opening || 0) || 0);
     setSetting(db, 'approvals_needed', Math.max(1, Number(b.approvals) || 2));
-    setSetting(db, 'max_managers', Math.min(10, Math.max(1, Math.floor(Number(b.max_managers) || 1))));
     setSetting(db, 'reminder_day', Math.min(28, Math.max(0, Math.floor(Number(b.reminder_day) || 0))));
     if (b.fund_start_month === '' || validMonth(b.fund_start_month)) setSetting(db, 'fund_start_month', b.fund_start_month || '');
     for (const e of db.prepare('SELECT id, name FROM event_types').all()) {
