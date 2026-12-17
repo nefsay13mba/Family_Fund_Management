@@ -112,6 +112,7 @@ function open(file) {
   const pcols = db.prepare('PRAGMA table_info(payments)').all().map((c) => c.name);
   if (!pcols.includes('edited_by')) db.exec('ALTER TABLE payments ADD COLUMN edited_by INTEGER REFERENCES members(id)');
   if (!pcols.includes('edited_at')) db.exec('ALTER TABLE payments ADD COLUMN edited_at TEXT');
+  if (!cols.includes('joined_on')) db.exec('ALTER TABLE members ADD COLUMN joined_on TEXT');
   if (!cols.includes('pays_dues')) db.exec('ALTER TABLE members ADD COLUMN pays_dues INTEGER NOT NULL DEFAULT 1');
 
   const insSetting = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');

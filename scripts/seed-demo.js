@@ -18,8 +18,8 @@ setSetting(db, 'notify_from_month', monthKey(start));
 
 const pw = svc.hashPassword('demo1234');
 const add = (name, email, role, voter, admin = 0, dues = 1) => Number(db.prepare(
-  'INSERT INTO members (name, email, password_hash, role, is_voter, is_admin, pays_dues, start_month, must_change_password) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)',
-).run(name, email, pw, role, voter, admin, dues, monthKey(start)).lastInsertRowid);
+  'INSERT INTO members (name, email, password_hash, role, is_voter, is_admin, pays_dues, start_month, joined_on, must_change_password) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)',
+).run(name, email, pw, role, voter, admin, dues, monthKey(start), `${monthKey(start)}-01`).lastInsertRowid);
 const pay = (id, mIdx, dollars, note = '') => {
   const day = mIdx === cur ? Math.min(5, Number(today.slice(8))) : 5;
   db.prepare('INSERT INTO payments (member_id, amount_cents, paid_on, note, recorded_by) VALUES (?, ?, ?, ?, 1)')

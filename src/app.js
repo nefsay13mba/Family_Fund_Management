@@ -93,7 +93,8 @@ function createApp(db) {
         <label>Your name <input name="name" required></label>
         <label>Your email <input type="email" name="email" required></label>
         <label>Password (at least 8 characters) <input type="password" name="password" minlength="8" required></label>
-        <label>First month of contributions <input type="month" name="start_month" value="${monthKey(monthIndex(svc.today()))}" required></label>
+        <label>Date you joined the fund <input type="date" name="joined_on" required oninput="const s=this.form.start_month; if (this.value && !s.dataset.touched) s.value=this.value.slice(0,7)"></label>
+        <label>First month of contributions <input type="month" name="start_month" required oninput="this.dataset.touched=1"></label>
         <label class="check"><input type="checkbox" name="pays_dues" value="1" checked> I am also a fund member who pays contributions</label>
         <button>Create administrator account</button>
       </form>`);
@@ -101,14 +102,14 @@ function createApp(db) {
   app.post('/setup', (req, res) => {
     if (memberCount() > 0) return res.redirect('/login');
     const { name, email, password, start_month, fund_name } = req.body;
-    if (!name || !email || !password || password.length < 8 || !validMonth(start_month)) {
+    if (!name || !email || !password || password.length < 8 || !validMonth(start_month) || !validDate(req.body.joined_on)) {
       res.flash('error', 'Please fill in every field. Password needs 8 or more characters.');
       return res.redirect('/setup');
     }
     setSetting(db, 'fund_name', fund_name || 'Family Fund');
     setSetting(db, 'fund_start_month', start_month);
-    const r = db.prepare(`INSERT INTO members (name, email, password_hash, role, is_admin, pays_dues, is_voter, start_month, must_change_password)
-      VALUES (?, ?, ?, 'member', 1, ?, 0, ?, 0)`).run(name.trim(), email.trim(), svc.hashPassword(password), req.body.pays_dues ? 1 : 0, start_month);
+    const r = db.prepare(`INSERT INTO members (name, email, password_hash, role, is_admin, pays_dues, is_voter, start_month, joined_on, must_change_password)
+      VALUES (?, ?, ?, 'member', 1, ?, 0, ?, ?, 0)`).run(name.trim(), email.trim(), svc.hashPassword(password), req.body.pays_dues ? 1 : 0, start_month, req.body.joined_on);
     req.session.userId = Number(r.lastInsertRowid);
     res.flash('ok', 'Fund created. Next, add the members, then choose the fund manager and voting members.');
     res.redirect('/manage');
@@ -187,7 +188,7 @@ function createApp(db) {
     res.page('My status', html`
       <p class="greet">Hi ${req.user.name.split(' ')[0]}</p>
       <div class="balance"><div class="label">Total fund balance</div><div class="big">${money(fund.balanceCents)}</div>
-        <div class="balance-foot">${money(req.settings.dueCents)} a month · member since ${monthLabel(ledger.startMonth)}</div></div>
+        <div class="balance-foot">${money(req.settings.dueCents)} a month · ${req.user.joined_on ? `joined ${fmtDate(req.user.joined_on)}` : `member since ${monthLabel(ledger.startMonth)}`}</div></div>
       ${ledgerSummary(ledger, req.settings)}
       ${monthGrid(ledger)}
       <h3>My payments</h3>
@@ -243,7 +244,9 @@ function createApp(db) {
     <form method="post" action="${action}" class="stack">${csrf(req)}
       <label>Full name <input name="name" value="${m.name}" required></label>
       <label>Email (used to sign in and for notices) <input type="email" name="email" value="${m.email}" required></label>
-      <label>First month they owe a contribution <input type="month" name="start_month" value="${m.start_month}" required></label>
+      <label>Date joined <input type="date" name="joined_on" value="${m.joined_on || ''}" required oninput="const s=this.form.start_month; if (this.value && !s.dataset.touched) s.value=this.value.slice(0,7)"></label>
+      <label>First month they owe a contribution <input type="month" name="start_month" value="${m.start_month}" required oninput="this.dataset.touched=1"></label>
+      <p class="hint">Filled in from the join date; change it if their contributions start in a different month.</p>
       ${req.settings.fundStartMonth && m.start_month && req.settings.fundStartMonth > m.start_month ? html`<p class="hint">The fund's contributions start in ${monthLabel(monthIndex(req.settings.fundStartMonth))}, so they owe from then.</p>` : ''}
       <label class="check"><input type="checkbox" name="is_voter" value="1" ${m.is_voter ? 'checked' : ''}> Voting member (can approve payouts)</label>
       <label class="check"><input type="checkbox" name="is_manager" value="1" ${m.role === 'manager' ? 'checked' : ''}> Fund manager (records payments; up to ${req.settings.maxManagers} at a time)</label>
@@ -255,15 +258,15 @@ function createApp(db) {
 
   app.get('/manage/members/new', needLogin, needAdmin, (req, res) => {
     res.page('Add member', html`<p><a href="/manage">← Members</a></p><h1>Add member</h1>
-      ${memberForm(req, { name: '', email: '', start_month: monthKey(monthIndex(svc.today())), is_voter: 0, pays_dues: 1, is_admin: 0, role: 'member' }, '/manage/members', 'Add member')}`);
+      ${memberForm(req, { name: '', email: '', start_month: '', joined_on: '', is_voter: 0, pays_dues: 1, is_admin: 0, role: 'member' }, '/manage/members', 'Add member')}`);
   });
   app.post('/manage/members', needLogin, needAdmin, (req, res) => {
-    const { name, email, start_month } = req.body;
-    if (!name || !email || !validMonth(start_month)) { res.flash('error', 'Name, email and start month are needed.'); return res.redirect('/manage/members/new'); }
+    const { name, email, start_month, joined_on } = req.body;
+    if (!name || !email || !validMonth(start_month) || !validDate(joined_on)) { res.flash('error', 'Name, email, date joined and start month are needed.'); return res.redirect('/manage/members/new'); }
     const pw = svc.tempPassword();
     try {
-      const r = db.prepare('INSERT INTO members (name, email, password_hash, is_voter, pays_dues, is_admin, start_month) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(name.trim(), email.trim(), svc.hashPassword(pw), req.body.is_voter ? 1 : 0, req.body.pays_dues ? 1 : 0, req.body.is_admin ? 1 : 0, start_month);
+      const r = db.prepare('INSERT INTO members (name, email, password_hash, is_voter, pays_dues, is_admin, start_month, joined_on) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(name.trim(), email.trim(), svc.hashPassword(pw), req.body.is_voter ? 1 : 0, req.body.pays_dues ? 1 : 0, req.body.is_admin ? 1 : 0, start_month, joined_on);
       let extra = '';
       if (req.body.is_manager) {
         const slots = managerSlots();
@@ -313,14 +316,14 @@ function createApp(db) {
   app.post('/manage/members/:id', needLogin, needAdmin, (req, res) => {
     const m = db.prepare('SELECT * FROM members WHERE id = ?').get(req.params.id);
     if (!m) return res.status(404).send('Not found');
-    const { name, email, start_month } = req.body;
-    if (!name || !email || !validMonth(start_month)) { res.flash('error', 'Name, email and start month are needed.'); return res.redirect(`/manage/members/${m.id}`); }
+    const { name, email, start_month, joined_on } = req.body;
+    if (!name || !email || !validMonth(start_month) || !validDate(joined_on)) { res.flash('error', 'Name, email, date joined and start month are needed.'); return res.redirect(`/manage/members/${m.id}`); }
     const self = m.id === req.user.id;
     const active = self ? 1 : (req.body.active ? 1 : 0);
     const isAdmin = self ? 1 : (req.body.is_admin ? 1 : 0); // you cannot remove your own admin rights
     try {
-      db.prepare('UPDATE members SET name = ?, email = ?, start_month = ?, is_voter = ?, pays_dues = ?, is_admin = ?, active = ? WHERE id = ?')
-        .run(name.trim(), email.trim(), start_month, req.body.is_voter ? 1 : 0, req.body.pays_dues ? 1 : 0, isAdmin, active, m.id);
+      db.prepare('UPDATE members SET name = ?, email = ?, start_month = ?, joined_on = ?, is_voter = ?, pays_dues = ?, is_admin = ?, active = ? WHERE id = ?')
+        .run(name.trim(), email.trim(), start_month, joined_on, req.body.is_voter ? 1 : 0, req.body.pays_dues ? 1 : 0, isAdmin, active, m.id);
       let note = '';
       if (req.body.is_manager && m.role !== 'manager') {
         const slots = managerSlots(m.id);
