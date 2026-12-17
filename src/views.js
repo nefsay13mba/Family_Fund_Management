@@ -59,6 +59,7 @@ function layout({ title, user, body, flash, csrf, fundName, path = '' }) {
 <main>
 ${flash ? `<div class="flash ${esc(flash.type)}">${esc(flash.text)}</div>` : ''}
 ${body}
+<p class="version">Version ${require('../package.json').version}</p>
 </main>
 </body></html>`;
 }

@@ -17,6 +17,7 @@ const DEFAULT_SETTINGS = {
   approvals_needed: '2',
   // Day of the month to send a friendly reminder to anyone who has not paid yet (0 = off).
   reminder_day: '25',
+  max_managers: '1',
   // Earliest month anyone owes a contribution. Member start months before this are moved up to it.
   fund_start_month: '',
   // Emails are only created for months from this one on, so turning the app
@@ -106,6 +107,9 @@ function open(file) {
   // Migrations for databases made by older versions.
   const cols = db.prepare('PRAGMA table_info(members)').all().map((c) => c.name);
   if (!cols.includes('is_admin')) db.exec('ALTER TABLE members ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0');
+  const pcols = db.prepare('PRAGMA table_info(payments)').all().map((c) => c.name);
+  if (!pcols.includes('edited_by')) db.exec('ALTER TABLE payments ADD COLUMN edited_by INTEGER REFERENCES members(id)');
+  if (!pcols.includes('edited_at')) db.exec('ALTER TABLE payments ADD COLUMN edited_at TEXT');
   if (!cols.includes('pays_dues')) db.exec('ALTER TABLE members ADD COLUMN pays_dues INTEGER NOT NULL DEFAULT 1');
 
   const insSetting = db.prepare('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)');
@@ -127,6 +131,7 @@ function getSettings(db) {
     openingBalanceCents: Number(s.opening_balance_cents),
     approvalsNeeded: Number(s.approvals_needed),
     reminderDay: Number(s.reminder_day),
+    maxManagers: Number(s.max_managers) || 1,
     fundStartMonth: s.fund_start_month || '',
     notifyFromMonth: s.notify_from_month,
   };
