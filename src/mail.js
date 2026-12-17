@@ -26,14 +26,22 @@ async function sendQueued(db, { limit = 250 } = {}) {
   for (const e of rows) {
     try {
       await sendOne(e);
-      db.prepare("UPDATE emails SET status = 'sent' WHERE id = ?").run(e.id);
+      db.prepare("UPDATE emails SET status = 'sent', body = ? WHERE id = ?").run(redact(e.body), e.id);
       out.sent += 1;
     } catch (err) {
       db.prepare("UPDATE emails SET status = 'failed' WHERE id = ?").run(e.id);
       out.failed += 1; out.lastError = err.message;
     }
   }
+  // Never keep old temporary passwords around once they can no longer be retried.
+  for (const e of db.prepare(`SELECT id, body FROM emails WHERE kind IN ('welcome','password')
+    AND status = 'failed' AND created_at <= datetime('now', '-1 day') AND body LIKE '%Temporary password: %'`).all()) {
+    db.prepare('UPDATE emails SET body = ? WHERE id = ?').run(redact(e.body), e.id);
+  }
   return out;
 }
 
-module.exports = { configured, fromAddress, sendQueued };
+// Temporary passwords are stored only until the email is sent, then hidden.
+const redact = (body) => String(body).replace(/^Temporary password: .*$/m, 'Temporary password: (hidden after sending)');
+
+module.exports = { configured, fromAddress, sendQueued, redact };

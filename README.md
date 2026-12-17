@@ -88,6 +88,7 @@ restarts. Free hosting tiers erase or sleep the disk, so they are not safe for m
 | `COOKIE_SECURE=1` | Set when served over HTTPS |
 | `SESSION_SECRET` | Optional; otherwise one is generated and stored |
 | `BREVO_API_KEY`, `MAIL_FROM_EMAIL`, `MAIL_FROM_NAME` | Turn on email sending |
+| `APP_URL` | Optional: the address used in welcome emails (defaults to the address the admin is using) |
 | `FUND_TODAY` | Testing only: pretend today is this date (YYYY-MM-DD) |
 
 Data is a single SQLite file; back up `data/fund.db`.

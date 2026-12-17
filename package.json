@@ -1,6 +1,6 @@
 {
   "name": "family-fund",
-  "version": "0.9.0",
+  "version": "0.10.0",
   "private": true,
   "description": "Family contribution fund: dues, penalties, life-event payouts, member logins and email notices.",
   "main": "server.js",

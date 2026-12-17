@@ -161,7 +161,42 @@ function reminderFor(member, ledger, settings) {
   return { subject: `${settings.fundName}: friendly reminder, ${month} contribution due soon`, body: lines.join('\n') };
 }
 
+/**
+ * Preview, without sending or saving anything, every email one member would get
+ * from their first month up to `untilDate`, using the payments recorded so far.
+ * Emails for months before the "notices start" month are listed but marked skipped.
+ */
+function simulateEmails(db, member, untilDate) {
+  const settings = getSettings(db);
+  const out = [];
+  const fromIdx = settings.notifyFromMonth ? monthIndex(settings.notifyFromMonth) : monthIndex(today());
+  const startIdx = memberLedger(db, member, untilDate).startMonth;
+  const endIdx = monthIndex(untilDate);
+  const dateFor = (idx, day) => `${monthKey(idx)}-${String(day).padStart(2, '0')}`;
+  for (let m = startIdx; m <= endIdx; m++) {
+    // Late notice about the month before m, sent on the notice day of m.
+    const nDate = dateFor(m, settings.noticeDay);
+    if (m - 1 >= startIdx && nDate <= untilDate) {
+      const l = memberLedger(db, member, nDate);
+      const ev = l.events.find((e) => e.month === m - 1);
+      if (ev && l.overdueTotalCents > 0) {
+        out.push({ date: nDate, kind: ev.type, skipped: ev.month < fromIdx, ...emailFor(member, ev, settings) });
+      }
+    }
+    // Friendly reminder on the reminder day of m.
+    if (settings.reminderDay > 0) {
+      const rDate = dateFor(m, settings.reminderDay);
+      if (rDate <= untilDate) {
+        const l = memberLedger(db, member, rDate);
+        if (!l.currentMonthPaid) out.push({ date: rDate, kind: 'reminder', skipped: m < fromIdx, ...reminderFor(member, l, settings) });
+      }
+    }
+  }
+  return out.sort((a, b) => a.date.localeCompare(b.date));
+}
+
 module.exports = {
+  simulateEmails,
   today, money, hashPassword, checkPassword, tempPassword,
   memberLedger, fundBalance, tallyVotes, castVote, runNotifications, emailFor, reminderFor,
 };

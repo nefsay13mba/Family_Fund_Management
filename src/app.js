@@ -80,6 +80,27 @@ function createApp(db) {
     return { count: n, max: getSettings(db).maxManagers, free: n < getSettings(db).maxManagers };
   };
   const limitMsg = (slots) => `The fund already has ${slots.count} active fund manager${slots.count === 1 ? '' : 's'}, the most allowed (${slots.max}). Remove or deactivate one first, or raise the limit in Settings.`;
+  // Emails a member their sign-in link and temporary password. Returns a short note for the admin.
+  const sendAccountEmail = async (req, member, pw, kind) => {
+    const fund = getSettings(db).fundName;
+    const url = process.env.APP_URL || `${req.protocol}://${req.get('host')}`;
+    const first = member.name.split(' ')[0];
+    const subject = kind === 'welcome' ? `Welcome to ${fund}: your sign-in details` : `${fund}: your password was reset`;
+    const body = [`Hi ${first},`, '',
+      kind === 'welcome' ? `You have been added to ${fund}. You can now see your contributions, any late payments or penalties, and the fund balance online.` : `Your ${fund} password was reset by the system administrator.`, '',
+      `Sign in here: ${url}/login`,
+      `Email: ${member.email}`,
+      `Temporary password: ${pw}`, '',
+      'You will be asked to choose your own password the first time you sign in.', '',
+      'If you were not expecting this email, please contact the fund administrator.', '', fund].join('\n');
+    const live = mail.configured();
+    const r = db.prepare(`INSERT INTO emails (member_id, to_address, subject, body, kind, dedupe_key, status) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+      .run(member.id, member.email, subject, live ? body : mail.redact(body), kind, `${member.id}:${kind}:${Date.now()}`, live ? 'queued' : 'preview');
+    if (!live) return ' No email was sent because email is not connected yet, so share the password yourself.';
+    await mail.sendQueued(db);
+    const st = db.prepare('SELECT status FROM emails WHERE id = ?').get(r.lastInsertRowid).status;
+    return st === 'sent' ? ` A sign-in email was sent to ${member.email}.` : ' The sign-in email could not be sent (see the Emails page), so share the password yourself.';
+  };
   const memberCount = () => db.prepare('SELECT COUNT(*) AS n FROM members').get().n;
 
   // ---------- first-run setup ----------
@@ -260,7 +281,7 @@ function createApp(db) {
     res.page('Add member', html`<p><a href="/manage">← Members</a></p><h1>Add member</h1>
       ${memberForm(req, { name: '', email: '', start_month: '', joined_on: '', is_voter: 0, pays_dues: 1, is_admin: 0, role: 'member' }, '/manage/members', 'Add member')}`);
   });
-  app.post('/manage/members', needLogin, needAdmin, (req, res) => {
+  app.post('/manage/members', needLogin, needAdmin, async (req, res) => {
     const { name, email, start_month, joined_on } = req.body;
     if (!name || !email || !validMonth(start_month) || !validDate(joined_on)) { res.flash('error', 'Name, email, date joined and start month are needed.'); return res.redirect('/manage/members/new'); }
     const pw = svc.tempPassword();
@@ -273,7 +294,8 @@ function createApp(db) {
         if (slots.free) db.prepare("UPDATE members SET role = 'manager' WHERE id = ?").run(r.lastInsertRowid);
         else extra = ` They were added as a regular member: ${limitMsg(slots)}`;
       }
-      req.session.flash = { type: extra ? 'error' : 'ok', text: `${name} added. Temporary password: ${pw} (share it with them; they will choose their own when they first sign in).${extra}` };
+      const sentNote = await sendAccountEmail(req, db.prepare('SELECT * FROM members WHERE id = ?').get(r.lastInsertRowid), pw, 'welcome');
+      req.session.flash = { type: extra ? 'error' : 'ok', text: `${name} added. Temporary password: ${pw}.${sentNote}${extra}` };
       res.redirect(`/manage/members/${r.lastInsertRowid}`);
     } catch (e) {
       res.flash('error', /UNIQUE/.test(e.message) ? 'Someone already uses that email.' : e.message);
@@ -375,13 +397,14 @@ function createApp(db) {
     res.flash('ok', `${m.name} was deleted.`);
     res.redirect('/manage');
   });
-  app.post('/manage/members/:id/reset-password', needLogin, needAdmin, (req, res) => {
+  app.post('/manage/members/:id/reset-password', needLogin, needAdmin, async (req, res) => {
     const m = db.prepare('SELECT * FROM members WHERE id = ?').get(req.params.id);
     if (!m) return res.status(404).send('Not found');
     const pw = svc.tempPassword();
     db.prepare('UPDATE members SET password_hash = ?, must_change_password = 1 WHERE id = ?').run(svc.hashPassword(pw), m.id);
     db.prepare("DELETE FROM sessions WHERE data LIKE ?").run(`%"userId":${m.id}%`);
-    res.flash('ok', `New temporary password for ${m.name}: ${pw}`);
+    const sentNote = await sendAccountEmail(req, m, pw, 'password');
+    res.flash('ok', `New temporary password for ${m.name}: ${pw}.${sentNote}`);
     res.redirect(`/manage/members/${m.id}`);
   });
 
@@ -534,10 +557,34 @@ function createApp(db) {
       <h1>Email notices</h1>
       ${mail.configured() ? html`<p class="note good">Email sending is on (Brevo). New notices are sent from ${mail.fromAddress()}.</p>` : html`<p class="note warn">Preview mode: notices are written here but not sent, because no email service is connected yet. See the README to connect Brevo.</p>`}
       <p class="hint">On day ${req.settings.reminderDay || '(off)'} of each month the app sends a friendly reminder to members who have not paid that month yet. On day ${req.settings.noticeDay} of the next month it writes a notice to every member who is still behind: a "missed month" notice, or a milestone notice at 3, 6, 9 and 12 months late with everything owed and the penalty. It checks every few hours; you can also run it now. Notices start from ${req.settings.notifyFromMonth ? monthLabel(monthIndex(req.settings.notifyFromMonth)) : 'this month'} on.</p>
-      <form method="post" action="/manage/emails/run">${csrf(req)}<button>Check for new notices now</button></form>
+      <form method="post" action="/manage/emails/run" class="inline">${csrf(req)}<button>Check for new notices now</button></form>
+      ${req.user.is_admin ? html` <a class="button secondary" href="/manage/simulate">Test email scenarios</a>` : ''}
       ${emails.length ? html`<table><thead><tr><th>Member</th><th>Notice</th><th>Created</th></tr></thead><tbody>
         ${emails.map((e) => html`<tr><td>${e.name}</td><td><a href="/notices/${e.id}">${e.subject}</a> <span class="badge ${e.status === 'sent' ? 'good' : e.status === 'failed' ? 'bad' : 'warn'}">${e.status}</span></td><td>${e.created_at.slice(0, 10)}</td></tr>`)}
       </tbody></table>` : html`<p class="hint">No notices yet.</p>`}`);
+  });
+  app.get('/manage/simulate', needLogin, needAdmin, (req, res) => {
+    const members = db.prepare('SELECT * FROM members WHERE pays_dues = 1 ORDER BY active DESC, name').all();
+    const m = members.find((x) => x.id === Number(req.query.member)) || null;
+    const until = validDate(req.query.date) ? req.query.date : '';
+    const results = m && until ? svc.simulateEmails(db, m, until) : null;
+    const kindLabel = { reminder: 'Friendly reminder', missed: 'Missed contribution', milestone: 'Late milestone' };
+    const s = req.settings;
+    res.page('Test email scenarios', html`<p><a href="/manage/emails">← Emails</a></p>
+      <h1>Test email scenarios</h1>
+      <p class="hint">Pick a member and a date. The app lists every email that member would get up to that date, using the payments recorded so far. Nothing is sent and nothing is saved.</p>
+      <p class="hint">Tip: to try a "what if", add a test member (for example "Test Member", joined Nov 13), record the payments you want to try, run it here, then delete the test member. Deleting removes their payments, so the fund balance is unaffected.</p>
+      <form method="get" action="/manage/simulate" class="stack">
+        <label>Member <select name="member" required><option value="">Choose…</option>
+          ${members.map((x) => html`<option value="${x.id}" ${m && x.id === m.id ? 'selected' : ''}>${x.name}${x.active ? '' : ' (inactive)'}</option>`)}</select></label>
+        <label>Show emails up to this date <input type="date" name="date" value="${until}" required></label>
+        <button>Show emails</button>
+      </form>
+      <p class="hint">Current settings: reminder on day ${s.reminderDay || '(off)'}, late notices on day ${s.noticeDay} of the next month, notices start from ${s.notifyFromMonth ? monthLabel(monthIndex(s.notifyFromMonth)) : 'this month'}.</p>
+      ${results ? html`<h3>${m.name}: ${results.filter((r) => !r.skipped).length} email${results.filter((r) => !r.skipped).length === 1 ? '' : 's'} up to ${fmtDate(until)}</h3>
+        ${results.length ? html`<div class="requests">${results.map((r) => html`<details class="card sim ${r.skipped ? 'muted' : ''}">
+          <summary><b>${fmtDate(r.date)}</b> · ${kindLabel[r.kind]} ${r.skipped ? html`<span class="badge warn">not sent: before notices start</span>` : ''}<div class="hint">${r.subject}</div></summary>
+          <pre class="simbody">${r.body}</pre></details>`)}</div>` : html`<p class="hint">No emails: this member is paid up for the whole period.</p>`}` : ''}`);
   });
   app.post('/manage/emails/run', needLogin, needStaff, async (req, res) => {
     const n = svc.runNotifications(db);
@@ -566,6 +613,8 @@ function createApp(db) {
         <label>Approvals needed for a payout <input type="number" min="1" name="approvals" value="${s.approvalsNeeded}"></label>
         <label>Most fund managers allowed at once <input type="number" min="1" max="10" name="max_managers" value="${s.maxManagers}"></label>
         <label>Friendly reminder day (1 to 28, or 0 for no reminder) <input type="number" min="0" max="28" name="reminder_day" value="${s.reminderDay}"></label>
+        <label>Send emails starting from this month <input type="month" name="notify_from_month" value="${s.notifyFromMonth}"></label>
+        <p class="hint">Reminders and late notices are only sent for this month and later, so turning the app on does not email people about older months.</p>
         <label>Late notice day (1 to 28): day of the next month when missed-payment and 3/6/9/12 month notices go out <input type="number" min="1" max="28" name="notice_day" value="${s.noticeDay}"></label>
         <p class="hint">Example: 5 means a member who missed November gets the notice on December 5, unless they have paid everything by then. Penalties are still counted from the end of the month.</p>
         <fieldset><legend>Life events and payouts</legend>
@@ -610,6 +659,7 @@ function createApp(db) {
     setSetting(db, 'opening_balance_cents', dollarsToCents(b.opening || 0) || 0);
     setSetting(db, 'approvals_needed', Math.max(1, Number(b.approvals) || 2));
     setSetting(db, 'max_managers', Math.min(10, Math.max(1, Math.floor(Number(b.max_managers) || 1))));
+    if (validMonth(b.notify_from_month)) setSetting(db, 'notify_from_month', b.notify_from_month);
     setSetting(db, 'notice_day', Math.min(28, Math.max(1, Math.floor(Number(b.notice_day) || 1))));
     setSetting(db, 'reminder_day', Math.min(28, Math.max(0, Math.floor(Number(b.reminder_day) || 0))));
     if (b.fund_start_month === '' || validMonth(b.fund_start_month)) setSetting(db, 'fund_start_month', b.fund_start_month || '');
